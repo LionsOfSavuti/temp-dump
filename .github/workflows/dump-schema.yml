@@ -1,0 +1,42 @@
+name: Dump Supabase schema
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (not strictly required)
+        uses: actions/checkout@v4
+
+      - name: Install postgres client
+        run: |
+          sudo apt update
+          sudo apt install -y postgresql-client
+
+      - name: Encode password
+        id: encode
+        run: |
+          # encode password for URI use, but we will use PGPASSWORD approach instead.
+          echo "encoded=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote(os.environ['DB_PASSWORD']))")" >> $GITHUB_OUTPUT
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+
+      - name: Run pg_dump (schema only)
+        env:
+          PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          HOST="db.egbjehckhaycdoqbtfgv.supabase.co"
+          # use host/port/user/db and PGPASSWORD to avoid embedding the password in the commandline
+          pg_dump --schema-only --no-owner --no-privileges \
+            -h "$HOST" -p 5432 -U postgres -d postgres \
+            -f supabase_schema.sql
+          ls -l supabase_schema.sql || true
+          head -n 20 supabase_schema.sql || true
+
+      - name: Upload schema artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-schema
+          path: supabase_schema.sql
