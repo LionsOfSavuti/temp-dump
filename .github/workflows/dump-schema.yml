@@ -1,4 +1,4 @@
-name: Dump Supabase schema
+name: Dump Supabase schema (diagnostic)
 
 on:
   workflow_dispatch: {}
@@ -7,35 +7,61 @@ jobs:
   dump:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout (not strictly required)
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install postgres client
+      - name: Install tools
         run: |
           sudo apt update
-          sudo apt install -y postgresql-client
-
-      - name: Encode password
-        id: encode
+          sudo apt install -y postgresql-client dnsutils netcat-openbsd
+          
+      - name: Show environment (safe)
         run: |
-          # encode password for URI use, but we will use PGPASSWORD approach instead.
-          echo "encoded=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote(os.environ['DB_PASSWORD']))")" >> $GITHUB_OUTPUT
-        env:
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          echo "Runner: $(uname -a)"
+          echo "Date: $(date -u)"
+          echo "PWD: $(pwd)"
+          echo "Listing current dir:"
+          ls -la
 
-      - name: Run pg_dump (schema only)
+      - name: DNS and network diagnostics
+        run: |
+          HOST="db.egbjehckhaycdoqbtfgv.supabase.co"
+          echo "RESOLVING: $HOST"
+          echo "dig A:"
+          dig +noall +answer $HOST A || true
+          echo "dig AAAA:"
+          dig +noall +answer $HOST AAAA || true
+          echo "ping (may be blocked):"
+          ping -c 3 $HOST || true
+          echo "nc check IPv4/IPv6 (attempts both):"
+          # try IPv4 A records
+          for ip in $(dig +short $HOST A); do
+            echo "Trying IPv4 $ip:5432"
+            nc -vz -w 5 $ip 5432 || true
+          done
+          for ip in $(dig +short $HOST AAAA); do
+            echo "Trying IPv6 $ip:5432"
+            nc -vz -w 5 $ip 5432 || true
+          done
+        shell: bash
+
+      - name: Run pg_dump (schema only) - with PGPASSWORD (secrets masked)
         env:
           PGPASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
+          set -o pipefail
           HOST="db.egbjehckhaycdoqbtfgv.supabase.co"
-          # use host/port/user/db and PGPASSWORD to avoid embedding the password in the commandline
-          pg_dump --schema-only --no-owner --no-privileges \
+          echo "Attempting pg_dump..."
+          # Use -v to make pg_dump more verbose for debugging
+          pg_dump -v --schema-only --no-owner --no-privileges \
             -h "$HOST" -p 5432 -U postgres -d postgres \
-            -f supabase_schema.sql
-          ls -l supabase_schema.sql || true
+            -f supabase_schema.sql || { echo "pg_dump failed (exit $?)"; ls -l supabase_schema.sql || true; exit 2; }
+          echo "pg_dump finished; file size:"
+          ls -lh supabase_schema.sql || true
           head -n 20 supabase_schema.sql || true
 
       - name: Upload schema artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: supabase-schema
